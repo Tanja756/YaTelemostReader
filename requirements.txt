@@ -1,0 +1,13 @@
+# Runtime-зависимости telemost-reader.
+# Версии зафиксированы по uv.lock (проверены на Python 3.12+).
+#
+# Установка:
+#   python -m pip install -r requirements.txt
+#   python -m pip install -e . --no-deps
+#
+# Либо просто `pip install -e .` — pyproject.toml поставит те же пакеты
+# по диапазонам версий.
+colorama==0.4.6
+httpx==0.29.0
+msgpack==1.2.4
+websockets==17.4

@@ -1,0 +1,6 @@
+# Зависимости для разработки и тестов.
+#   python -m pip install -r requirements-dev.txt
+#   python -m pip install -e . --no-deps
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.6
