@@ -22,7 +22,7 @@ COOKIE_PREFIX_RE = re.compile(r"(?i)^\s*cookie:\s*")
 
 
 def _clean(value: str) -> str:
-    value = value.strip()
+    value = value.strip().rstrip(",").strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
         value = value[1:-1]
     return value.strip()
@@ -40,24 +40,34 @@ def parse_cookie_header(text: str) -> OrderedDict[str, str]:
     return pairs
 
 
+def _json_pairs(data: object) -> OrderedDict[str, str]:
+    pairs: OrderedDict[str, str] = OrderedDict()
+    if isinstance(data, dict):
+        if "name" in data and "value" in data:
+            name, value = str(data["name"]), _clean(str(data["value"]))
+            if NAME_RE.match(name) and value:
+                pairs[name] = value
+            return pairs
+        for name, value in data.items():
+            if isinstance(value, (str, int, float, bool)):
+                cleaned = _clean(str(value))
+                if cleaned and NAME_RE.match(str(name)):
+                    pairs[str(name)] = cleaned
+            elif isinstance(value, (dict, list)):
+                # DevTools JSON is often wrapped as {"Куки запроса": {...}}.
+                pairs.update(_json_pairs(value))
+    elif isinstance(data, list):
+        for item in data:
+            pairs.update(_json_pairs(item))
+    return pairs
+
+
 def _parse_json(text: str) -> OrderedDict[str, str] | None:
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, TypeError):
         return None
-    pairs: OrderedDict[str, str] = OrderedDict()
-    if isinstance(data, dict):
-        for name, value in data.items():
-            if isinstance(value, (str, int, float, bool)) and NAME_RE.match(str(name)):
-                cleaned = _clean(str(value))
-                if cleaned:
-                    pairs[str(name)] = cleaned
-    elif isinstance(data, list):
-        for item in data:
-            if isinstance(item, dict) and "name" in item and "value" in item:
-                name, value = str(item["name"]), _clean(str(item["value"]))
-                if NAME_RE.match(name) and value:
-                    pairs[name] = value
+    pairs = _json_pairs(data)
     return pairs or None
 
 
@@ -67,7 +77,7 @@ def _parse_table(text: str) -> OrderedDict[str, str]:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if line.lower() in {"name value", "name\tvalue"}:
+        if line.lower() in {"name value", "name\tvalue"} or line in {"{", "}", "[", "]"}:
             continue
 
         if "\t" in line:

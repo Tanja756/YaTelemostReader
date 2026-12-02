@@ -109,3 +109,14 @@ def test_cli_cookie_convert_write(monkeypatch, tmp_path):
     assert out.getvalue() == ""
     assert f"TELEMOST_COOKIE=Session_id={SESSION}" in target.read_text(encoding="utf-8")
     assert "Записано" in err.getvalue()
+
+
+def test_nested_json_wrapper():
+    text = json.dumps(
+        {"Куки запроса": {"_mssngr_flags": "theme=auto", "Session_id": SESSION, "yandexuid": "42"}},
+        ensure_ascii=False,
+        indent=2,
+    )
+    cookie, pairs = convert(text)
+    assert cookie == COOKIE
+    assert list(pairs) == ["_mssngr_flags", "Session_id", "yandexuid"]
