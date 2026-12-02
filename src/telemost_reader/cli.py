@@ -16,6 +16,7 @@ import httpx
 from . import __version__, style
 from .auth import DEFAULT_ENV, cookie_permissions_warning
 from .client import TelemostClient
+from .cookie_convert import convert, read_pasted, write_env
 from .errors import ConfigError, TelemostError
 from .export import collect, count_messages, render_data
 from .render import (
@@ -87,6 +88,23 @@ def build_parser() -> argparse.ArgumentParser:
     whoami = subparsers.add_parser("whoami", help="Показать текущего пользователя.")
     _add_common(whoami, defaults=False)
     whoami.set_defaults(handler="whoami")
+
+    cookie = subparsers.add_parser(
+        "cookie-convert",
+        aliases=["cookie"],
+        help="Интерактивно преобразовать Cookie из DevTools в TELEMOST_COOKIE.",
+    )
+    cookie.add_argument(
+        "--write",
+        metavar="PATH",
+        help="Записать TELEMOST_COOKIE в env-файл (например, .env) с правами 600.",
+    )
+    cookie.add_argument(
+        "--input",
+        metavar="PATH",
+        help="Прочитать вставку из файла вместо интерактивного ввода.",
+    )
+    cookie.set_defaults(handler="cookie-convert")
 
     chats = subparsers.add_parser("chats", help="Список групповых чатов.")
     _add_common(chats, defaults=False)
@@ -225,6 +243,9 @@ async def _with_live_parents(client: TelemostClient, conversation_id: str, messa
 async def _run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Callable[[], TelemostClient]) -> int:
     handler = args.handler
     color = bool(getattr(args, "color_enabled", False))
+
+    if handler == "cookie-convert":
+        return _run_cookie_convert(args, out, err)
 
     if (
         handler in {"stats", "prune", "export"}
@@ -414,6 +435,21 @@ async def _run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Call
     raise ConfigError(f"Неизвестная команда: {handler}")
 
 
+def _run_cookie_convert(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    if args.input:
+        text = Path(args.input).expanduser().read_text(encoding="utf-8")
+    else:
+        text = read_pasted(sys.stdin, err)
+    cookie, pairs = convert(text)
+    print(f"Куки: {len(pairs)} · Session_id: есть", file=err)
+    if args.write:
+        path = write_env(args.write, cookie)
+        print(f"Записано: {path}", file=err)
+    else:
+        print(f"TELEMOST_COOKIE={cookie}", file=out)
+    return 0
+
+
 def _with_reply_parents(store: Store, conversation_id: str, messages) -> list:
     """For a tree view, pull parents that are older than the current page from the archive."""
     seen = {message.ts_mcs for message in messages}
@@ -547,7 +583,7 @@ def main(
     out = stdout or sys.stdout
     err = stderr or sys.stderr
     style.init()
-    args.color_enabled = style.enabled(out, args.color) and not args.json
+    args.color_enabled = style.enabled(out, getattr(args, "color", "auto")) and not getattr(args, "json", False)
     factory = client_factory or (lambda: TelemostClient(env_file=args.env))
     try:
         return asyncio.run(_run(args, out, err, factory))

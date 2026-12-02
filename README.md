@@ -6,17 +6,6 @@ CLI и Python-библиотека для чтения **групповых ча
 
 > ⚠️ Протокол неофициальный: он восстановлен по веб-клиенту Телемоста (версия 211.3.0). Яндекс может изменить его без предупреждения. Используйте на свой страх и риск и в рамках правил организации.
 
-## Чем отличается от telemost-mcp
-
-`telemost-mcp` — MCP-сервер для ассистентов (Claude, Cursor и т. п.). `telemost-reader` — самостоятельный инструмент для людей и скриптов:
-
-- обычный CLI без MCP-клиента;
-- локальный архив SQLite с полнотекстовым поиском;
-- иерархия ответов на сообщения (reply-to) и тредов;
-- синхронизация в SQLite без дублей и режим `watch`;
-- экспорт в Markdown, JSONL, JSON и CSV;
-- библиотека для собственных Python-скриптов.
-
 ## Установка
 
 ### Требования
@@ -158,6 +147,38 @@ Session_id=...|1234567890.; yandexuid=...; ...
 
 Нужен именно **Request Headers → Cookie**, не `Set-Cookie` из ответа. Строка длинная — копируйте целиком, не обрезайте.
 
+### 1a. Конвертер Cookie
+
+Если DevTools показывает таблицу `Name / Value` (как в панели Application → Cookies) или cURL, не собирайте строку вручную:
+
+```bash
+uv run telemost-reader cookie-convert
+```
+
+Команда попросит вставить данные и закончить пустой строкой. Она понимает:
+
+- таблицу `Name / Value` с табами, двумя или одним пробелом между колонками;
+- заголовок `Cookie: name=value; ...`;
+- cURL с `-H 'Cookie: ...'`;
+- JSON-объект или массив `{name, value}`;
+- готовую строку `TELEMOST_COOKIE=...` из `.env`.
+
+Без `--write` команда печатает готовую строку `TELEMOST_COOKIE=...` в stdout. С `--write` — записывает её в файл, сохраняя остальные переменные и выставляя права `600`:
+
+```bash
+uv run telemost-reader cookie-convert --write .env
+```
+
+Можно передать данные из файла или буфера обмена:
+
+```bash
+uv run telemost-reader cookie-convert --input cookies.txt --write .env
+pbpaste | uv run telemost-reader cookie-convert --write .env        # macOS
+xclip -selection clipboard -o | uv run telemost-reader cookie-convert --write .env  # Linux/X11
+```
+
+Псевдоним команды — `telemost-reader cookie`. Конвертер не печатает сам Cookie при `--write`, только количество найденных куки и путь к файлу.
+
 ### 2. Куда вставить Cookie
 
 Есть четыре равнозначных способа. Выберите один.
@@ -257,6 +278,9 @@ Cookie перечитывается перед каждым HTTP-запросо�
 ## Быстрый старт
 
 ```bash
+# Преобразовать Cookie из DevTools и сохранить в .env
+uv run telemost-reader cookie-convert --write .env
+
 # Кто я
 uv run telemost-reader whoami
 
@@ -281,6 +305,7 @@ uv run telemost-reader export --chat "Релизы" --format md -o релизы.
 | Команда | Что делает |
 |---|---|
 | `whoami` | Текущий пользователь: имя, email, uid, guid, организация. |
+| `cookie-convert` | Интерактивно превратить таблицу/заголовок/cURL/JSON из DevTools в `TELEMOST_COOKIE`; `--write .env` сохраняет в файл. |
 | `chats` | Список групп по убыванию активности. `--query` — фильтр по названию, `--all` — вместе с личными диалогами, `--archive` — из локального архива. |
 | `read CHAT` | Последние сообщения чата деревом ответов. `--flat` — плоская хронология, `--limit`, `--before`, `--no-threads`, `--archive` — из архива, `--color` — оформление. |
 | `thread THREAD_ID` | Родительское сообщение и ответы треда. |
