@@ -1,7 +1,7 @@
 [project]
 name = "telemost-reader"
-version = "0.1.0"
-description = "Read-only CLI and library for Yandex Telemost group chats, with a local searchable archive."
+version = "0.2.0"
+description = "CLI and library for reading and sending Yandex Telemost group chats, with a local searchable archive."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

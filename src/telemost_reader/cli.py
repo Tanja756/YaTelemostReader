@@ -19,6 +19,7 @@ from .client import TelemostClient
 from .cookie_convert import convert, read_pasted, write_env
 from .errors import ConfigError, TelemostError
 from .export import collect, count_messages, render_data
+from .models import Message
 from .render import (
     render_chats,
     render_messages,
@@ -35,7 +36,7 @@ from .views import thread_parent_prefix, thread_prefix
 from .watch import watch
 from .watchlist import read_watchlist, resolve_watchlist, watch_file_path
 
-LIVE_COMMANDS = {"whoami", "chats", "read", "thread", "info", "sync", "search", "watch"}
+LIVE_COMMANDS = {"whoami", "chats", "read", "thread", "info", "sync", "search", "watch", "send"}
 
 
 def _add_common(parser: argparse.ArgumentParser, *, defaults: bool) -> None:
@@ -70,14 +71,18 @@ def _add_common(parser: argparse.ArgumentParser, *, defaults: bool) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="telemost-reader",
-        description="Чтение групповых чатов Яндекс Телемоста от имени пользователя, с локальным архивом и экспортом.",
+        description=(
+            "Чтение и отправка сообщений в чатах Яндекс Телемоста от имени пользователя, "
+            "с локальным архивом и экспортом."
+        ),
         epilog=(
             "Примеры:\n"
             "  telemost-reader chats\n"
             '  telemost-reader read "Релизы" --limit 100\n'
             "  telemost-reader sync --days 30\n"
             '  telemost-reader search "PROJ-123"\n'
-            '  telemost-reader export --chat "Релизы" --format md -o релизы.md'
+            '  telemost-reader export --chat "Релизы" --format md -o релизы.md\n'
+            '  telemost-reader send "Релизы" "Выкатили 2026.12" --dry-run'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -126,6 +131,16 @@ def build_parser() -> argparse.ArgumentParser:
     read.add_argument("--flat", action="store_true", help="Плоский хронологический список вместо дерева ответов.")
     read.add_argument("--archive", action="store_true", help="Читать из локального архива, без обращения к API.")
     read.set_defaults(handler="read")
+
+    send_cmd = subparsers.add_parser("send", help="Отправить текстовое сообщение в чат (live).")
+    _add_common(send_cmd, defaults=False)
+    send_cmd.add_argument("chat", help="chat_id или часть названия.")
+    send_cmd.add_argument("text", nargs="+", metavar="ТЕКСТ", help="Текст сообщения.")
+    send_cmd.add_argument("--important", action="store_true", help="Пометить сообщение как важное.")
+    send_cmd.add_argument("--dry-run", action="store_true", help="Показать, что будет отправлено, и выйти.")
+    send_cmd.add_argument("-y", "--yes", action="store_true", help="Не спрашивать подтверждение.")
+    send_cmd.add_argument("--no-archive", action="store_true", help="Не сохранять отправленное в локальный архив.")
+    send_cmd.set_defaults(handler="send")
 
     thread = subparsers.add_parser("thread", help="Прочитать тред по thread_id.")
     _add_common(thread, defaults=False)
@@ -240,7 +255,13 @@ async def _with_live_parents(client: TelemostClient, conversation_id: str, messa
     return sorted([*messages, *extra], key=lambda item: item.ts_mcs)
 
 
-async def _run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Callable[[], TelemostClient]) -> int:
+async def _run(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    stdin: TextIO,
+    factory: Callable[[], TelemostClient],
+) -> int:
     handler = args.handler
     color = bool(getattr(args, "color_enabled", False))
 
@@ -292,6 +313,88 @@ async def _run(args: argparse.Namespace, out: TextIO, err: TextIO, factory: Call
                 renderer = render_messages if args.flat else render_tree
                 title = style.group(f"{chat.name} ({chat.chat_id})", color)
                 _emit(renderer(messages, title=title, color=color), out)
+            return 0
+
+        if handler == "send":
+            chat = resolve_chat(await client.chats(), args.chat)
+            text = " ".join(args.text).strip()
+            if not text:
+                raise ConfigError("Текст сообщения пуст")
+            important = bool(args.important)
+            if args.dry_run:
+                if args.json:
+                    _emit_json(
+                        {
+                            "dry_run": True,
+                            "chat_id": chat.chat_id,
+                            "name": chat.name,
+                            "text": text,
+                            "important": important,
+                        },
+                        out,
+                    )
+                else:
+                    _emit(
+                        f"Будет отправлено в «{chat.name}» ({chat.chat_id}):\n"
+                        f"  {text}\n\nНичего не отправлено (--dry-run).",
+                        out,
+                    )
+                return 0
+            if not args.yes:
+                print(f"Отправить в «{chat.name}» ({chat.chat_id})?", file=err)
+                print(f"  {text}", file=err)
+                err.write("Подтвердить [y/N]: ")
+                err.flush()
+                answer = (stdin.readline() or "").strip().casefold()
+                if answer not in {"y", "yes", "д", "да"}:
+                    print("Отменено.", file=err)
+                    return 0
+
+            store = None if args.no_archive else Store(args.db)
+            saved = False
+            archive_error: str | None = None
+            try:
+                result = await client.send_message(chat.chat_id, text, important=important)
+                if store is not None:
+                    try:
+                        store.upsert_conversation(chat)
+                        message = None
+                        try:
+                            message = await client.message_at(chat.chat_id, result.ts_mcs)
+                        except TelemostError:
+                            message = None
+                        if message is None:
+                            me = client.me or {}
+                            message = Message(
+                                chat_id=chat.chat_id,
+                                ts_mcs=result.ts_mcs,
+                                author=me.get("name"),
+                                author_guid=me.get("guid"),
+                                text=text,
+                                is_important=important,
+                                raw={"Source": "telemost-reader", "PushResponse": result.raw},
+                            )
+                        store.upsert_messages([message])
+                        saved = True
+                    except (OSError, sqlite3.Error) as error:
+                        archive_error = str(error)
+            finally:
+                if store is not None:
+                    store.close()
+
+            if archive_error:
+                print(
+                    f"Предупреждение: сообщение отправлено, но не сохранено в архив: {archive_error}",
+                    file=err,
+                )
+            if args.json:
+                _emit_json(
+                    result.to_dict() | {"name": chat.name, "important": important, "archived": saved},
+                    out,
+                )
+            else:
+                suffix = " Сохранено в архив." if saved else ""
+                _emit(f"Отправлено в «{chat.name}»: {result.ts} (ts_mcs={result.ts_mcs}).{suffix}", out)
             return 0
 
         if handler == "thread":
@@ -576,17 +679,19 @@ def main(
     *,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
+    stdin: TextIO | None = None,
     client_factory: Callable[[], TelemostClient] | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     out = stdout or sys.stdout
     err = stderr or sys.stderr
+    inp = stdin or sys.stdin
     style.init()
     args.color_enabled = style.enabled(out, getattr(args, "color", "auto")) and not getattr(args, "json", False)
     factory = client_factory or (lambda: TelemostClient(env_file=args.env))
     try:
-        return asyncio.run(_run(args, out, err, factory))
+        return asyncio.run(_run(args, out, err, inp, factory))
     except KeyboardInterrupt:
         print("Остановлено.", file=err)
         return 130

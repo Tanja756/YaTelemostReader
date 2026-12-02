@@ -9,7 +9,8 @@ A Xiva frame is msgpack value ``1``, msgpack ``[service_index, request_id, metho
 a 12-byte payload header, then a JSON body. Responses use the same request id.
 
 The protocol is unofficial (reconstructed from web client 211.3.0). Yandex may change it.
-This client is read-only: it never calls methods that send messages, react, or mark chats read.
+Reads use ``history``; writes (``send_message``, ``delete_message``) use the same Xiva
+socket with the ``push`` method and ``ClientMessage.Plain`` inside.
 """
 
 from __future__ import annotations
@@ -29,14 +30,17 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from .auth import load_cookie, session_uid
-from .errors import AuthError, NotFoundError, TelemostError
-from .models import Chat, Message, ThreadRef
+from .errors import AuthError, NotFoundError, PushError, TelemostError
+from .models import Chat, Message, SendResult, ThreadRef
 from .views import chat_from_history, message_from_server, thread_ref_from_history, user_view
 
 ORIGIN = "https://telemost.360.yandex.ru"
 API_URL = "https://messenger.360.yandex.ru/api/"
 XIVA_URL = "wss://ws.push.yandex.ru/v2/subscribe/websocket"
 XIVA_SERVICE = "messenger-prod:version5*common+version5*main"
+# PushStatus values the web client treats as a successful write:
+# committed, duplicate and postprocessed.
+PUSH_SUCCESS = frozenset({1, 8, 9})
 USER_AGENT = "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0"
 API_HEADERS = {
     "X-Application-Id": "Yamb-web",
@@ -318,7 +322,7 @@ class TelemostClient:
             raise TelemostError(f"{method}: {body}")
         return body.get("data") or {}
 
-    # -- read-only methods ----------------------------------------------
+    # -- read methods ---------------------------------------------------
 
     async def whoami(self) -> dict:
         await self.ensure_login()
@@ -444,3 +448,61 @@ class TelemostClient:
         data = await self.api("search", **params)
         items = (data.get("messages") or {}).get("items") or []
         return [message_from_server(item["data"]) for item in items if item.get("data")]
+
+    # -- write methods --------------------------------------------------
+
+    async def send_message(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        important: bool = False,
+        payload_id: str | None = None,
+    ) -> SendResult:
+        """Send a text message to a chat or thread. Returns the server timestamp and seqno.
+
+        ``payload_id`` is the client-side message id used for deduplication. The server
+        answers ``DUPLICATE`` if the same id is sent twice, so a retry must reuse it.
+        """
+        if not text or not text.strip():
+            raise TelemostError("Текст сообщения пуст")
+        plain: dict[str, Any] = {
+            "ChatId": chat_id,
+            "PayloadId": payload_id or str(uuid.uuid4()),
+            "Text": {"MessageText": text},
+        }
+        if important:
+            plain["IsImportant"] = True
+        response = await self._push(plain)
+        return self._send_result(chat_id, response)
+
+    async def delete_message(self, chat_id: str, ts_mcs: int) -> SendResult:
+        """Delete a message by its timestamp. Only the author or a chat admin can do it."""
+        response = await self._push({"ChatId": chat_id, "Timestamp": int(ts_mcs)})
+        return self._send_result(chat_id, response, fallback_ts=ts_mcs)
+
+    async def _push(self, plain: dict[str, Any]) -> dict:
+        """Call the Xiva ``push`` method and raise :class:`PushError` on a non-success status."""
+        response = await self.fanout(
+            "push",
+            {"ClientMessage": {"Plain": plain}, "Meta": {"Origin": 0}},
+        )
+        status = int(response.get("Status", 1))
+        if status not in PUSH_SUCCESS:
+            raise PushError(status, response)
+        return response
+
+    @staticmethod
+    def _send_result(chat_id: str, response: dict, *, fallback_ts: int | None = None) -> SendResult:
+        info = response.get("MessageInfo") or {}
+        ts_mcs = info.get("TimestampMcs") or fallback_ts
+        if not ts_mcs:
+            raise TelemostError("Сервер не вернул TimestampMcs записанного сообщения")
+        return SendResult(
+            chat_id=chat_id,
+            ts_mcs=int(ts_mcs),
+            seq_no=info.get("SeqNo"),
+            version=info.get("Version"),
+            status=int(response.get("Status", 1)),
+            raw=response,
+        )

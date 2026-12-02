@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from telemost_reader.models import Chat, Message, ReplyRef, ThreadRef
+from telemost_reader.errors import PushError
+from telemost_reader.models import Chat, Message, ReplyRef, SendResult, ThreadRef
 from telemost_reader.timeutil import now_mcs
 from telemost_reader.views import thread_id_for, thread_prefix
 
@@ -232,6 +233,8 @@ class FakeTelemost:
             "organization": "ООО Тест",
         }
         self.history_calls: list[tuple[str, int | None]] = []
+        self.sent: list[dict] = []
+        self.deleted: list[tuple[str, int]] = []
 
     async def __aenter__(self) -> FakeTelemost:
         return self
@@ -306,6 +309,30 @@ class FakeTelemost:
             if query.casefold() in (item.text or "").casefold()
         ]
         return found[:limit]
+
+    async def send_message(self, chat_id: str, text: str, *, important: bool = False, payload_id=None):
+        items = self.histories.setdefault(chat_id, [])
+        ts_mcs = max((item.ts_mcs for item in items), default=BASE) + MINUTE
+        item = message(
+            ts_mcs,
+            text,
+            chat_id=chat_id,
+            author=self.me["name"],
+            guid=self.me["guid"],
+            is_important=important,
+        )
+        items.append(item)
+        self.sent.append({"chat_id": chat_id, "text": text, "important": important, "payload_id": payload_id})
+        return SendResult(chat_id=chat_id, ts_mcs=ts_mcs, seq_no=len(items), version=1)
+
+    async def delete_message(self, chat_id: str, ts_mcs: int):
+        for item in self.histories.get(chat_id, []):
+            if item.ts_mcs == ts_mcs:
+                item.deleted = True
+                item.text = None
+                self.deleted.append((chat_id, ts_mcs))
+                return SendResult(chat_id=chat_id, ts_mcs=ts_mcs, version=2)
+        raise PushError(11)
 
 
 def group_history(*, thread_id: str | None = None, base: int = BASE) -> list[Message]:

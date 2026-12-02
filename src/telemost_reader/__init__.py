@@ -1,11 +1,11 @@
-"""Read-only access to Yandex Telemost chats from Python."""
+"""Read and send messages in Yandex Telemost chats from Python."""
 
 from __future__ import annotations
 
 from .client import TelemostClient
-from .models import Chat, Message
+from .models import Chat, Message, SendResult
 from .store import Store
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-__all__ = ["Chat", "Message", "Store", "TelemostClient", "__version__"]
+__all__ = ["Chat", "Message", "SendResult", "Store", "TelemostClient", "__version__"]

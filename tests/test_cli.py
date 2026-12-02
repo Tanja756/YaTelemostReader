@@ -410,3 +410,90 @@ def test_important_message_is_highlighted_in_cli(tmp_path):
     text = out.getvalue()
     assert "[!!! ВАЖНОЕ !!!]" in text
     assert "\x1b[41m" in text
+
+
+def test_send_command_writes_archive(tmp_path):
+    fake, _ = _live()
+    db = tmp_path / "archive.db"
+    out, err = io.StringIO(), io.StringIO()
+    code = main(
+        ["send", "Релизы", "Привет", "склад", "--yes", "--json", "--db", str(db)],
+        stdout=out,
+        stderr=err,
+        stdin=io.StringIO(""),
+        client_factory=lambda: fake,
+    )
+    assert code == 0
+    payload = json.loads(out.getvalue())
+    assert payload["name"] == "Релизы"
+    assert payload["archived"] is True
+    assert fake.sent[0]["text"] == "Привет склад"
+    with Store(db) as store:
+        stored = store.messages("3/0/100")[-1]
+    assert stored.text == "Привет склад"
+    assert payload["ts_mcs"] == stored.ts_mcs
+
+
+def test_send_prompts_and_cancels():
+    fake, _ = _live()
+    err = io.StringIO()
+    code = main(
+        ["send", "Релизы", "Привет", "--no-archive"],
+        stdout=io.StringIO(),
+        stderr=err,
+        stdin=io.StringIO("n\n"),
+        client_factory=lambda: fake,
+    )
+    assert code == 0
+    assert fake.sent == []
+    assert "Отменено" in err.getvalue()
+    assert "Подтвердить" in err.getvalue()
+
+
+def test_send_prompt_accepts_yes():
+    fake, _ = _live()
+    code = main(
+        ["send", "Релизы", "Привет", "--no-archive"],
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        stdin=io.StringIO("да\n"),
+        client_factory=lambda: fake,
+    )
+    assert code == 0
+    assert fake.sent[0]["text"] == "Привет"
+
+
+def test_send_dry_run_sends_nothing(tmp_path):
+    fake, _ = _live()
+    db = tmp_path / "archive.db"
+    out = io.StringIO()
+    code = main(
+        ["send", "Релизы", "Привет", "--dry-run", "--db", str(db)],
+        stdout=out,
+        stderr=io.StringIO(),
+        stdin=io.StringIO(""),
+        client_factory=lambda: fake,
+    )
+    assert code == 0
+    assert fake.sent == []
+    assert "Будет отправлено" in out.getvalue()
+    assert not db.exists()
+
+
+def test_send_important_and_no_archive(tmp_path):
+    fake, _ = _live()
+    db = tmp_path / "archive.db"
+    out = io.StringIO()
+    code = main(
+        ["send", "Релизы", "Срочно", "--important", "--yes", "--no-archive", "--json", "--db", str(db)],
+        stdout=out,
+        stderr=io.StringIO(),
+        stdin=io.StringIO(""),
+        client_factory=lambda: fake,
+    )
+    assert code == 0
+    payload = json.loads(out.getvalue())
+    assert payload["important"] is True
+    assert payload["archived"] is False
+    assert fake.sent[0]["important"] is True
+    assert not db.exists()

@@ -161,6 +161,35 @@ class Chat:
 
 
 @dataclass(slots=True)
+class SendResult:
+    """The server's acknowledgement of a ``push`` write (send, delete, edit)."""
+
+    chat_id: str
+    ts_mcs: int
+    seq_no: int | None = None
+    version: int | None = None
+    status: int = 1
+    # The whole reply, kept out of repr: it is useful for debugging but noisy.
+    raw: dict | None = field(default=None, repr=False)
+
+    @property
+    def ts(self) -> str | None:
+        return iso(self.ts_mcs)
+
+    def to_dict(self) -> dict:
+        return compact(
+            {
+                "chat_id": self.chat_id,
+                "ts": self.ts,
+                "ts_mcs": self.ts_mcs,
+                "seq_no": self.seq_no,
+                "version": self.version,
+                "status": self.status,
+            }
+        )
+
+
+@dataclass(slots=True)
 class ThreadRef:
     """A thread that received messages, returned by the ``Threads`` history query."""
 
